@@ -2,12 +2,13 @@
 
 Реализованы проверка остановки, [авторевью](../.github/workflows/ai-review.yml)
 и [анализ по команде](../.github/workflows/ai-interactive.yml).
-Исправления, триаж и аудит пока запланированы. Общие ограничения —
+Для исправлений доступен предварительный просмотр. Публикация правок в ветку,
+триаж и аудит пока запланированы. Общие ограничения —
 в [AGENTS.md](../AGENTS.md).
 
 | Сценарий и промпт | Когда запускать | Модель и цель | Права заданий |
 | --- | --- | --- | --- |
-| [Интерактивный](../.github/prompts/interactive.md) | `issue_comment: created` на issue или PR | DeepSeek V4.1 Flash 1214 через OpenCode Go, только анализ | Анализ: `actions: read`, `contents: read`, `issues: read`, `pull-requests: read`. Ответ в PR: только `pull-requests: write`. Ответ в issue: только `issues: write`. |
+| [Интерактивный](../.github/prompts/interactive.md) | `issue_comment: created` на issue или PR | DeepSeek V4.1 Flash 1214 через OpenCode Go, анализ или [пробный патч](../.github/prompts/fix.md) | Анализ: `actions: read`, `contents: read`, `issues: read`, `pull-requests: read`. Ответ в PR: только `pull-requests: write`. Ответ в issue: только `issues: write`. |
 | [Авторевью](../.github/prompts/review.md) | `pull_request: opened, synchronize, reopened, ready_for_review` | DeepSeek V4.1 Flash 1214 через OpenCode Go для проверки diff по [критериям](../REVIEW.md) | Чтение: `actions: read`, `contents: read`, `pull-requests: read`. Комментарий: `pull-requests: write`. |
 | [Триаж](../.github/prompts/triage.md) | `issues: opened` после включения Issues и создания лейблов | GPT-5.4 nano для недорогой классификации | Анализ по событию: `{}`. Публикация: `issues: write` после проверки JSON и списка лейблов. |
 | [Аудит](../.github/prompts/audit.md) | Сначала `workflow_dispatch`, затем по понедельникам в 07:00 UTC при наличии изменений | GPT-5.4 mini для выборочного анализа пробелов в тестах и документации | `contents: read`, `actions: read` для поиска последнего успешного запуска. Отчёт в Job Summary. |
@@ -35,6 +36,27 @@
 консервативно включает запуски с префиксом команды владельца, в том числе
 повторы и отмены. При `limit_exhausted` запрос к модели не отправляется.
 Время задания анализа ограничено семью минутами.
+
+## Пробный патч `/oc fix`
+
+Владелец оставляет новый комментарий в открытом PR из этого репозитория в `main`:
+
+```text
+/oc fix Добавь проверку сохранности введённого заголовка при пустом содержимом статьи.
+```
+
+Команда с описанием на первой строке расходует тот же бюджет, что и `/oc`.
+В issue исправления недоступны. Модель дополнительно получает содержимое
+изменённых или добавленных файлов из PR до 24 000 байт каждый:
+`server/routes/articles.js`, `server/validators/article.js`, `__tests__/app.test.js`.
+Без подходящих файлов результат `no_patch_target`, модель не вызывается.
+
+Предложение ограничено одной уникальной заменой в одном файле. Отдельный шаг
+строит diff во временном каталоге и проверяет его через `git apply --check`.
+При `patch_preview` бот показывает применимый diff и способ проверки. Человек
+проверяет смысл и безопасность изменений, применяет их сам и запускает тесты.
+При `needs_info` уточни задачу. При `invalid_proposal`, `ambiguous_context`,
+`invalid_diff` или `patch_check_failed` патч не публикуется. Повторы не автоматические.
 
 ## Подключение авторевью
 
