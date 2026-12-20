@@ -114,15 +114,14 @@ jobs:
           cd "$RUNNER_TEMP"
           node ai-review.mjs --interactive
 
-  publish:
+  publish-pr:
     needs: analyze
-    if: always() && !cancelled() && needs.analyze.outputs.sha != ''
+    if: always() && !cancelled() && needs.analyze.outputs.sha != '' && github.event.issue.pull_request
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
-      issues: write
-      pull-requests: read
-    steps:
+      pull-requests: write
+    steps: &publish-steps
       - name: Reply as github-actions bot
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,10 +131,12 @@ jobs:
         run: |
           set -euo pipefail
           if jq -e '.issue.pull_request' "$GITHUB_EVENT_PATH" > /dev/null; then
+            echo "Checking current pull request revision"
             gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" > current.json
             jq -e '.state == "open" and .head.sha == env.SHA and
               .head.repo.full_name == env.GITHUB_REPOSITORY and .base.ref == "main"' current.json > /dev/null || exit 0
           else
+            echo "Checking current issue state"
             gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" > current.json
             jq -e '.state == "open"' current.json > /dev/null || exit 0
           fi
@@ -146,4 +147,14 @@ jobs:
               printf '%s' "$COMMENT" | base64 --decode | sed 's/^/    /'
             fi
           } > comment.md
+          echo "Publishing analysis comment"
           gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" -F body=@comment.md --silent
+
+  publish-issue:
+    needs: analyze
+    if: always() && !cancelled() && needs.analyze.outputs.sha != '' && !github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      issues: write
+    steps: *publish-steps
