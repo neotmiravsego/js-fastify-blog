@@ -49,18 +49,20 @@ if (!patches.length) {
     ],
   };
   try {
-    const response = await fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
+    const response = await fetch("https://opencode.ai/inference/go/openai/v1/chat/completions", {
       method: "POST",
       redirect: "error",
       headers: {
         Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`,
         "Content-Type": "application/json",
+        "User-Agent": "js-fastify-blog-review/1.0",
+        "x-opencode-session": `ses_${process.env.GITHUB_REPOSITORY_ID}_pr_${process.env.PR}`,
       },
       body: JSON.stringify(request),
       signal: AbortSignal.timeout(180000),
     });
     if (!response.ok) {
-      console.error(`OpenCode HTTP ${response.status}`);
+      console.error(`OpenCode Go HTTP ${response.status}`);
       throw new Error("Request failed");
     }
     const result = await response.json();
