@@ -24,7 +24,7 @@ export default (app) => {
     if (errors) {
       req.flash("error", i18next.t("views.article.edit.error"));
       reply.code(422);
-      reply.render("articles/edit", { article: { ...article, ...req.body.data }, errors });
+      reply.render("articles/edit", { article: { ...req.body.data, ...article }, errors });
       return reply;
     }
 
