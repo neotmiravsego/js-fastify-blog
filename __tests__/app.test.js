@@ -187,6 +187,27 @@ describe("requests", () => {
     expect(await findArticle(updatedData)).not.toBeNull();
   });
 
+  test("invalid edit preserves submitted fields without saving them", async () => {
+    const [saved] = await app.db
+      .insert(articles)
+      .values({ title: "Saved title", content: "Saved content" })
+      .returning();
+    const response = await app.inject({
+      method: "POST",
+      url: `/articles/${saved.id}`,
+      payload: { _method: "patch", data: { title: "", content: "Unsaved draft" } },
+    });
+
+    expect(response.statusCode).toBe(422);
+    expect(response.body).toMatch(
+      /<textarea[^>]*name="data\[content\]"[^>]*>Unsaved draft<\/textarea>/,
+    );
+    expect(response.body).toMatch(
+      /<input[^>]*name="data\[title\]"[^>]*value=""[^>]*>\s*<p[^>]*>\s*[^<\s]/,
+    );
+    expect(await findArticleById(saved.id)).toEqual(saved);
+  });
+
   test("delete article - POST with _method=delete", async () => {
     const articleData = {
       title: "Article to delete via _method",
