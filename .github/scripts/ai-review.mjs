@@ -3,6 +3,8 @@ import { appendFileSync, readFileSync } from "node:fs";
 const read = (path) => readFileSync(path, "utf8");
 const output = (key, value) => appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
 const model = "deepseek-v4.1-flash";
+const metric = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : "unknown");
+const summary = (line) => appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n\n`);
 const instructions = ["AGENTS.md", "REVIEW.md", "review.md"].map(read).join("\n\n");
 const { title, body } = JSON.parse(read("pr.json"));
 const history = read("history.jsonl")
@@ -40,6 +42,7 @@ if (!patches.length) {
   const request = {
     model,
     max_tokens: 3000,
+    reasoning_effort: "low",
     messages: [
       {
         role: "system",
@@ -48,6 +51,7 @@ if (!patches.length) {
       { role: "user", content: JSON.stringify(context) },
     ],
   };
+  let reason = "network_error";
   try {
     const response = await fetch("https://opencode.ai/inference/go/openai/v1/chat/completions", {
       method: "POST",
@@ -61,32 +65,41 @@ if (!patches.length) {
       body: JSON.stringify(request),
       signal: AbortSignal.timeout(180000),
     });
-    if (!response.ok) {
-      console.error(`OpenCode Go HTTP ${response.status}`);
-      throw new Error("Request failed");
-    }
+    reason = `http_${response.status}`;
+    if (!response.ok) throw new Error(reason);
+    reason = "invalid_json";
     const result = await response.json();
-    const choice = result.choices?.[0];
+    const choice = result?.choices?.[0];
     const text = choice?.message?.content;
-    if (
-      result.error ||
-      choice?.finish_reason !== "stop" ||
-      typeof text !== "string" ||
-      !text.trim()
-    ) {
-      throw new Error("No complete review");
-    }
+    const usage = result?.usage;
+    // Не выводим произвольные строки из ответа провайдера или текст рассуждений.
+    const finish = ["stop", "length", "content_filter", "tool_calls", "error"].includes(
+      choice?.finish_reason,
+    )
+      ? choice.finish_reason
+      : "unknown";
+    reason = "output_error";
+    summary(
+      `Model: ${model} · Files: ${patches.length}/${files.length} · Finish: ${finish} · ` +
+        `Tokens: input=${metric(usage?.prompt_tokens)}, output=${metric(usage?.completion_tokens)}, ` +
+        `reasoning=${metric(usage?.completion_tokens_details?.reasoning_tokens)}`,
+    );
+    if (result?.error) reason = "provider_error";
+    else if (!choice) reason = "missing_choice";
+    else if (finish !== "stop") reason = `finish_${finish}`;
+    else if (typeof text !== "string" || !text.trim()) reason = "empty_content";
+    else reason = null;
+    if (reason) throw new Error(reason);
+    reason = "output_error";
     const comment = `DeepSeek V4.1 Flash 1214 · файлов: ${patches.length}/${files.length}\n\n${text.trim()}`;
     output("comment", Buffer.from(comment).toString("base64"));
     output("status", "reviewed");
-    appendFileSync(
-      process.env.GITHUB_STEP_SUMMARY,
-      `Model: ${model} · Files: ${patches.length}/${files.length}\n`,
-    );
   } catch (error) {
-    const status = error.name === "TimeoutError" ? "timeout" : "agent_failed";
+    if (error.name === "TimeoutError") reason = "timeout";
+    const status = reason === "timeout" ? "timeout" : "agent_failed";
     output("status", status);
-    console.error(`OpenCode: ${status}`);
+    console.error(`OpenCode Go: ${status} (${reason})`);
+    summary(`OpenCode Go: ${status} (${reason})`);
     process.exitCode = 1;
   }
 }
