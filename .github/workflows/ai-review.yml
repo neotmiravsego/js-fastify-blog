@@ -1,0 +1,134 @@
+name: AI Review
+# Ключ бюджета формируется из номера PR, а не из редактируемого заголовка.
+run-name: >-
+  AI review PR #${{ github.event.pull_request.number }}
+  ${{ !github.event.pull_request.draft && github.event.pull_request.user.login == 'neotmiravsego' && github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'neotmiravsego/js-fastify-blog' && 'eligible' || 'skipped' }}
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+env:
+  PR: ${{ github.event.pull_request.number }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  review:
+    if: >-
+      github.repository == 'neotmiravsego/js-fastify-blog' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'neotmiravsego' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    concurrency:
+      group: ai-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      enabled: ${{ steps.budget.outputs.enabled }}
+      status: ${{ steps.budget.outputs.status || steps.model.outputs.status }}
+      comment: ${{ steps.model.outputs.comment }}
+    steps:
+      - name: Count attempts including cancellations and re-runs
+        id: budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENABLED: ${{ secrets.OPENROUTER_API_KEY != '' }}
+        run: |
+          set -euo pipefail
+          echo "enabled=$ENABLED" >> "$GITHUB_OUTPUT"
+          echo "### AI Review · PR #$PR · $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.workflow_id')
+          attempts=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_id/runs?per_page=100" |
+            jq -er --arg key "AI review PR #$PR eligible" --arg old "AI review dry run PR #$PR eligible" \
+              --argjson id "$GITHUB_RUN_ID" \
+              --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+              .[0].total_count as $total | [.[].workflow_runs[]] | unique_by(.id) |
+              if length == $total and any(.[]; .id == $id and .display_title == $key and .run_attempt == $attempt)
+              then map(select(.display_title == $key or .display_title == $old) | .run_attempt) | add
+              else error("Current attempt missing from history") end')
+          echo "Attempts: $attempts / 3" >> "$GITHUB_STEP_SUMMARY"
+          if (( attempts > 3 )); then
+            echo "limit_exhausted · Model calls: 0" >> "$GITHUB_STEP_SUMMARY"
+            echo "status=limit_exhausted" >> "$GITHUB_OUTPUT"
+          else
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Inspect changed files without executing PR code
+        if: steps.budget.outputs.allowed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          ENABLED: ${{ steps.budget.outputs.enabled }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          gh api --paginate --slurp "$endpoint/files?per_page=100" | jq -ce 'add' > files.json
+          jq -c '{files: length, patches: map(select(.patch != null)) | length}' files.json >> "$GITHUB_STEP_SUMMARY"
+          gh api "$endpoint" > pr.json
+          jq -e --argjson count "$(jq length files.json)" '
+            .head.sha == env.HEAD_SHA and .head.repo.full_name == env.GITHUB_REPOSITORY and
+            .state == "open" and .draft == false and .user.login == "neotmiravsego" and
+            .base.ref == "main" and .base.sha == env.BASE_SHA and .changed_files == $count' pr.json > /dev/null
+          if [[ "$ENABLED" != true ]]; then
+            echo "Dry run · Model calls: 0" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for path in AGENTS.md REVIEW.md .github/prompts/review.md .github/scripts/ai-review.mjs; do
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/$path?ref=$BASE_SHA" > "${path##*/}"
+          done
+          for path in "issues/$PR/comments" "pulls/$PR/reviews" "pulls/$PR/comments"; do
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/$path?per_page=100" |
+              jq -c 'add[] | select(.body != null and .body != "") | {created_at: (.created_at // .submitted_at), author: .user.login, path, body}' >> history.jsonl
+          done
+      - name: Review with DeepSeek V4.1 Flash 1214
+        id: model
+        if: steps.budget.outputs.allowed == 'true'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [[ -n "$OPENROUTER_API_KEY" ]]; then
+            cd "$RUNNER_TEMP"
+            node ai-review.mjs
+          else
+            echo "status=dry_run" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: review
+    if: >-
+      always() && !cancelled() && needs.review.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Publish one comment for the current revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ needs.review.outputs.status || 'infra' }}
+          COMMENT: ${{ needs.review.outputs.comment }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > current.json
+          jq -e '
+            .state == "open" and .draft == false and .head.sha == env.HEAD_SHA and
+            .base.ref == "main" and .head.repo.full_name == env.GITHUB_REPOSITORY and
+            .user.login == "neotmiravsego"' current.json > /dev/null || exit 0
+          {
+            echo "AI Review · $STATUS · $HEAD_SHA · [Logs]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+            if [[ "$STATUS" == reviewed ]]; then
+              echo
+              printf '%s' "$COMMENT" | base64 --decode | sed 's/^/    /'
+            fi
+          } > comment.md
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md --silent
