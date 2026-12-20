@@ -1,0 +1,67 @@
+name: AI Review (dry run)
+# Ключ бюджета формируется из номера PR, а не из редактируемого заголовка.
+run-name: >-
+  AI review dry run PR #${{ github.event.pull_request.number }}
+  ${{ !github.event.pull_request.draft && github.event.pull_request.user.login == 'neotmiravsego' && github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'neotmiravsego/js-fastify-blog' && 'eligible' || 'skipped' }}
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  preview:
+    if: >-
+      github.repository == 'neotmiravsego/js-fastify-blog' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'neotmiravsego' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    concurrency:
+      group: ai-review-dry-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      actions: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Count attempts including cancellations and re-runs
+        id: budget
+        run: |
+          set -euo pipefail
+          echo "### AI Review · dry run · PR #$PR" >> "$GITHUB_STEP_SUMMARY"
+          echo "SHA: $HEAD_SHA · [Logs]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) · Model calls: 0" >> "$GITHUB_STEP_SUMMARY"
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.workflow_id')
+          attempts=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_id/runs?per_page=100" |
+            jq -er --arg key "AI review dry run PR #$PR eligible" --argjson id "$GITHUB_RUN_ID" \
+              --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+              .[0].total_count as $total | [.[].workflow_runs[]] | unique_by(.id) |
+              if length == $total and any(.[]; .id == $id and .display_title == $key and .run_attempt == $attempt)
+              then map(select(.display_title == $key) | .run_attempt) | add
+              else error("Current attempt missing from history") end')
+          echo "Attempts: $attempts / 3" >> "$GITHUB_STEP_SUMMARY"
+          if (( attempts > 3 )); then
+            echo "limit_exhausted" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Inspect changed files without executing PR code
+        if: steps.budget.outputs.allowed == 'true'
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          files=$(gh api --paginate --slurp "$endpoint/files?per_page=100" |
+            jq -ce 'add | {files: length, patches: map(select(.patch != null)) | length}')
+          gh api "$endpoint" | jq -e --arg sha "$HEAD_SHA" --argjson counts "$files" '
+            .head.sha == $sha and .state == "open" and .draft == false and
+            .base.ref == "main" and .changed_files == $counts.files' > /dev/null
+          echo "Diff: $files" >> "$GITHUB_STEP_SUMMARY"
+      - name: Report incomplete preview
+        if: failure()
+        run: echo "infra — check history, PR revision and file count in logs" >> "$GITHUB_STEP_SUMMARY"
