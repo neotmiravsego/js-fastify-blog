@@ -7,7 +7,7 @@
 
 | Сценарий и промпт | Когда запускать | Модель и цель | Права заданий |
 | --- | --- | --- | --- |
-| [Интерактивный](../.github/prompts/interactive.md) | `issue_comment: created` на issue или PR | DeepSeek V4.1 Flash 1214 через OpenCode Go, только анализ | Анализ: `actions: read`, `contents: read`, `issues: read`, `pull-requests: read`. Ответ: `issues: write`, `pull-requests: read` для сверки SHA. |
+| [Интерактивный](../.github/prompts/interactive.md) | `issue_comment: created` на issue или PR | DeepSeek V4.1 Flash 1214 через OpenCode Go, только анализ | Анализ: `actions: read`, `contents: read`, `issues: read`, `pull-requests: read`. Ответ в PR: только `pull-requests: write`. Ответ в issue: только `issues: write`. |
 | [Авторевью](../.github/prompts/review.md) | `pull_request: opened, synchronize, reopened, ready_for_review` | DeepSeek V4.1 Flash 1214 через OpenCode Go для проверки diff по [критериям](../REVIEW.md) | Чтение: `actions: read`, `contents: read`, `pull-requests: read`. Комментарий: `pull-requests: write`. |
 | [Триаж](../.github/prompts/triage.md) | `issues: opened` после включения Issues и создания лейблов | GPT-5.4 nano для недорогой классификации | Анализ по событию: `{}`. Публикация: `issues: write` после проверки JSON и списка лейблов. |
 | [Аудит](../.github/prompts/audit.md) | Сначала `workflow_dispatch`, затем по понедельникам в 07:00 UTC при наличии изменений | GPT-5.4 mini для выборочного анализа пробелов в тестах и документации | `contents: read`, `actions: read` для поиска последнего успешного запуска. Отчёт в Job Summary. |
