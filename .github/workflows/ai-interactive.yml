@@ -1,0 +1,149 @@
+name: AI Interactive
+run-name: >-
+  AI analysis #${{ github.event.issue.number }}
+  ${{ github.event.comment.user.login == 'neotmiravsego' && github.event.comment.user.type == 'User' && startsWith(github.event.comment.body, '/oc ') && 'command' || 'ignored' }}
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+env:
+  NUMBER: ${{ github.event.issue.number }}
+
+jobs:
+  analyze:
+    if: >-
+      github.repository == 'neotmiravsego/js-fastify-blog' &&
+      github.event.comment.user.login == 'neotmiravsego' &&
+      github.event.comment.user.type == 'User' &&
+      github.actor == 'neotmiravsego' &&
+      github.triggering_actor == 'neotmiravsego' &&
+      github.event.issue.state == 'open' &&
+      startsWith(github.event.comment.body, '/oc ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    concurrency:
+      group: ai-interactive-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+      status: ${{ steps.check.outputs.status || steps.model.outputs.status }}
+      comment: ${{ steps.model.outputs.comment }}
+    steps:
+      - name: Validate command, source and attempt budget
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          jq -er '.comment.body | select(test("^/oc +[^\\s]") and length <= 4000) | .[4:]' \
+            "$GITHUB_EVENT_PATH" > command.txt || exit 0
+          sha="$GITHUB_SHA"
+          if jq -e '.issue.pull_request' "$GITHUB_EVENT_PATH" > /dev/null; then
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" > pr.json
+            jq -e '.state == "open" and .head.repo.full_name == env.GITHUB_REPOSITORY and
+              .base.ref == "main"' pr.json > /dev/null || exit 0
+            sha=$(jq -er '.head.sha' pr.json)
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" > pr.json
+            jq -e '.state == "open"' pr.json > /dev/null || exit 0
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.workflow_id')
+          attempts=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_id/runs?per_page=100" |
+            jq -er --arg key "AI analysis #$NUMBER command" --argjson id "$GITHUB_RUN_ID" \
+              --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+              .[0].total_count as $total | [.[].workflow_runs[]] | unique_by(.id) |
+              if length == $total and any(.[]; .id == $id and .display_title == $key and .run_attempt == $attempt)
+              then map(select(.display_title == $key) | .run_attempt) | add
+              else error("Incomplete Actions history") end')
+          echo "Analysis #$NUMBER · $sha · Attempts: $attempts / 3" >> "$GITHUB_STEP_SUMMARY"
+          if (( attempts > 3 )); then
+            echo "status=limit_exhausted" >> "$GITHUB_OUTPUT"
+          else
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read trusted main files and discussion without checkout
+        if: steps.check.outputs.allowed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.check.outputs.sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          read_main() {
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/$1?ref=$GITHUB_SHA"
+          }
+          for path in AGENTS.md REVIEW.md .github/prompts/interactive.md .github/scripts/ai-review.mjs; do
+            read_main "$path" > "${path##*/}"
+          done
+          for path in server/routes/articles.js server/validators/article.js; do
+            read_main "$path" | jq -Rs --arg path "$path" '{path: $path, content: .[:12000]}'
+          done | jq -s '.' > sources.json
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments?per_page=100" |
+            jq -c --argjson id "$(jq '.comment.id' "$GITHUB_EVENT_PATH")" \
+              'add[] | select(.id < $id) | {created_at, author: .user.login, body}' > history.jsonl
+          if jq -e '.issue.pull_request' "$GITHUB_EVENT_PATH" > /dev/null; then
+            endpoint="repos/$GITHUB_REPOSITORY/pulls/$NUMBER"
+            gh api --paginate --slurp "$endpoint/files?per_page=100" | jq -ce 'add' > files.json
+            gh api "$endpoint" | jq -e --argjson count "$(jq length files.json)" '
+              .head.sha == env.SHA and .changed_files == $count and .state == "open" and
+              .head.repo.full_name == env.GITHUB_REPOSITORY and .base.ref == "main"' > /dev/null
+          else
+            echo '[]' > files.json
+          fi
+
+      - name: Analyze with OpenCode Go
+        id: model
+        if: steps.check.outputs.allowed == 'true'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$OPENCODE_API_KEY"
+          cd "$RUNNER_TEMP"
+          node ai-review.mjs --interactive
+
+  publish:
+    needs: analyze
+    if: always() && !cancelled() && needs.analyze.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Reply as github-actions bot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.analyze.outputs.sha }}
+          STATUS: ${{ needs.analyze.outputs.status || 'infra' }}
+          COMMENT: ${{ needs.analyze.outputs.comment }}
+        run: |
+          set -euo pipefail
+          if jq -e '.issue.pull_request' "$GITHUB_EVENT_PATH" > /dev/null; then
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" > current.json
+            jq -e '.state == "open" and .head.sha == env.SHA and
+              .head.repo.full_name == env.GITHUB_REPOSITORY and .base.ref == "main"' current.json > /dev/null || exit 0
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" > current.json
+            jq -e '.state == "open"' current.json > /dev/null || exit 0
+          fi
+          {
+            echo "AI Analysis · $STATUS · $SHA · [Logs]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+            if [[ "$STATUS" == analyzed ]]; then
+              echo
+              printf '%s' "$COMMENT" | base64 --decode | sed 's/^/    /'
+            fi
+          } > comment.md
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" -F body=@comment.md --silent
