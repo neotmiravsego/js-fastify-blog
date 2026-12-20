@@ -221,6 +221,9 @@ describe("requests", () => {
 
     expect(response.statusCode).toBe(422);
     expect(response.body).toMatch(
+      /<input[^>]*name="data\[title\]"[^>]*value="Unsaved title"[^>]*>/,
+    );
+    expect(response.body).toMatch(
       /<textarea[^>]*name="data\[content\]"[^>]*><\/textarea>\s*<p[^>]*>\s*[^<\s]/,
     );
     expect(await findArticleById(saved.id)).toEqual(saved);
