@@ -7,22 +7,26 @@
 | Сценарий и промпт | Когда запускать | Модель и цель | Права заданий |
 | --- | --- | --- | --- |
 | [Интерактивный](../.github/prompts/interactive.md) | `issue_comment: created` на issue или PR | GPT-5.4 для диагностики и локальных исправлений с тестами | Анализ: `contents: read`, `issues: read`, для PR `pull-requests: read`. Ответ: `issues: write`. |
-| [Авторевью](../.github/prompts/review.md) | `pull_request: opened, synchronize, reopened, ready_for_review` | DeepSeek V4.1 Flash 1214 через OpenRouter для проверки diff по [критериям](../REVIEW.md) | Чтение: `actions: read`, `contents: read`, `pull-requests: read`. Комментарий: `pull-requests: write`. |
+| [Авторевью](../.github/prompts/review.md) | `pull_request: opened, synchronize, reopened, ready_for_review` | DeepSeek V4.1 Flash 1214 через OpenCode Console для проверки diff по [критериям](../REVIEW.md) | Чтение: `actions: read`, `contents: read`, `pull-requests: read`. Комментарий: `pull-requests: write`. |
 | [Триаж](../.github/prompts/triage.md) | `issues: opened` после включения Issues и создания лейблов | GPT-5.4 nano для недорогой классификации | Анализ по событию: `{}`. Публикация: `issues: write` после проверки JSON и списка лейблов. |
 | [Аудит](../.github/prompts/audit.md) | Сначала `workflow_dispatch`, затем по понедельникам в 07:00 UTC при наличии изменений | GPT-5.4 mini для выборочного анализа пробелов в тестах и документации | `contents: read`, `actions: read` для поиска последнего успешного запуска. Отчёт в Job Summary. |
 
 ## Подключение авторевью
 
 1. После слияния workflow и [скрипта](../.github/scripts/ai-review.mjs) в `main`
-   создай отдельный ключ [OpenRouter](https://openrouter.ai/settings/keys) с лимитом расходов.
+   создай ключ [OpenCode Console](https://opencode.ai/console) для CI.
 2. Сохрани ключ в Settings → Secrets and variables → Actions → Repository secrets
-   под именем `OPENROUTER_API_KEY`. Пока ключ отсутствует, работает пробный режим:
+   под именем `OPENCODE_API_KEY`. Пока ключ отсутствует, работает пробный режим:
    только статистика в Summary без запросов к модели и комментариев.
 3. Открой новый PR владельца из этого репозитория в `main`. Сверь SHA в комментарии
-   `github-actions[bot]` и в PR. Проверь расход в [OpenRouter Activity](https://openrouter.ai/activity).
+   `github-actions[bot]` и в PR. Проверь расход в [OpenCode Console](https://opencode.ai/console).
+
+Если PR меняет сам workflow авторевью или его скрипт, включая переименование,
+ожидается `human_review_required` без запроса к модели. Для проверки подключения
+используй отдельный PR с изменениями приложения или документации.
 
 За попытку выполняется не более одного запроса к
-[`deepseek/deepseek-v4.1-flash-1214`](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214).
+[`deepseek-v4.1-flash`](https://opencode.ai/docs/zen/).
 Скрипт и инструкции берутся из базового SHA `main`. Провайдер получает инструкции,
 заголовок, до 4000 символов описания, до 15 последних комментариев и ответов
 ревью (по 1500 символов), патчи с именами файлов общим объёмом до 48 000 символов.
@@ -91,6 +95,6 @@
 При неожиданном расходе отменить текущий прогон и отдельно отключить новые.
 Минуты раннера смотреть в [GitHub Billing](https://github.com/settings/billing).
 Уже принятый запрос может продолжаться: проверить расход по проекту и времени
-в [OpenRouter Activity](https://openrouter.ai/activity) для авторевью.
+в [OpenCode Console](https://opencode.ai/console) для авторевью.
 При необходимости отозвать
 ключ для следующих запросов. Включать workflow только после устранения причины.

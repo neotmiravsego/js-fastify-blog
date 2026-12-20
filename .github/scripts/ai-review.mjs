@@ -2,7 +2,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(path, "utf8");
 const output = (key, value) => appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
-const model = "deepseek/deepseek-v4.1-flash-1214";
+const model = "deepseek-v4.1-flash";
 const instructions = ["AGENTS.md", "REVIEW.md", "review.md"].map(read).join("\n\n");
 const { title, body } = JSON.parse(read("pr.json"));
 const history = read("history.jsonl")
@@ -49,18 +49,18 @@ if (!patches.length) {
     ],
   };
   try {
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    const response = await fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
       method: "POST",
       redirect: "error",
       headers: {
-        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify(request),
       signal: AbortSignal.timeout(180000),
     });
     if (!response.ok) {
-      console.error(`OpenRouter HTTP ${response.status}`);
+      console.error(`OpenCode HTTP ${response.status}`);
       throw new Error("Request failed");
     }
     const result = await response.json();
@@ -84,7 +84,7 @@ if (!patches.length) {
   } catch (error) {
     const status = error.name === "TimeoutError" ? "timeout" : "agent_failed";
     output("status", status);
-    console.error(`OpenRouter: ${status}`);
+    console.error(`OpenCode: ${status}`);
     process.exitCode = 1;
   }
 }
