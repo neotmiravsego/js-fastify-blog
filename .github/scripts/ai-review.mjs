@@ -55,7 +55,7 @@ if (!interactive && !patches.length) {
       : "Оцени только переданные патчи.";
   const request = {
     model,
-    max_tokens: 6000,
+    max_tokens: interactive ? 6000 : 16000,
     reasoning_effort: "low",
     messages: [
       {
