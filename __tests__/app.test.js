@@ -208,6 +208,27 @@ describe("requests", () => {
     expect(await findArticleById(saved.id)).toEqual(saved);
   });
 
+  test("editing an article with empty content shows a field error without saving", async () => {
+    const [saved] = await app.db
+      .insert(articles)
+      .values({ title: "Original title", content: "Original content" })
+      .returning();
+    const response = await app.inject({
+      method: "POST",
+      url: `/articles/${saved.id}`,
+      payload: { _method: "patch", data: { title: "Unsaved title", content: "" } },
+    });
+
+    expect(response.statusCode).toBe(422);
+    expect(response.body).toMatch(
+      /<input[^>]*name="data\[title\]"[^>]*value="Unsaved title"[^>]*>/,
+    );
+    expect(response.body).toMatch(
+      /<textarea[^>]*name="data\[content\]"[^>]*><\/textarea>\s*<p[^>]*>\s*[^<\s]/,
+    );
+    expect(await findArticleById(saved.id)).toEqual(saved);
+  });
+
   test("delete article - POST with _method=delete", async () => {
     const articleData = {
       title: "Article to delete via _method",
