@@ -34,8 +34,8 @@ jobs:
       pull-requests: read
     outputs:
       sha: ${{ steps.check.outputs.sha }}
-      status: ${{ steps.check.outputs.status || steps.model.outputs.status }}
-      comment: ${{ steps.model.outputs.comment }}
+      status: ${{ steps.check.outputs.status || steps.context.outputs.status || steps.preview.outputs.status || steps.model.outputs.status }}
+      comment: ${{ steps.preview.outputs.comment || steps.model.outputs.comment }}
     steps:
       - name: Validate command, source and attempt budget
         id: check
@@ -46,6 +46,11 @@ jobs:
           cd "$RUNNER_TEMP"
           jq -er '.comment.body | select(test("^/oc +[^\\s]") and length <= 4000) | .[4:]' \
             "$GITHUB_EVENT_PATH" > command.txt || exit 0
+          if jq -e '.comment.body | test("^/oc +fix(\\s|$)")' "$GITHUB_EVENT_PATH" > /dev/null; then
+            jq -e '.issue.pull_request and (.comment.body | test("^/oc +fix +\\S"))' \
+              "$GITHUB_EVENT_PATH" > /dev/null || exit 0
+            echo "mode=fix" >> "$GITHUB_OUTPUT"
+          fi
           sha="$GITHUB_SHA"
           if jq -e '.issue.pull_request' "$GITHUB_EVENT_PATH" > /dev/null; then
             gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" > pr.json
@@ -73,10 +78,12 @@ jobs:
           fi
 
       - name: Read trusted main files and discussion without checkout
+        id: context
         if: steps.check.outputs.allowed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.check.outputs.sha }}
+          MODE: ${{ steps.check.outputs.mode }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -102,17 +109,45 @@ jobs:
           else
             echo '[]' > files.json
           fi
+          if [[ "$MODE" == fix ]]; then
+            read_main .github/prompts/fix.md > fix.md
+            read_main .github/scripts/preview-patch.mjs > preview-patch.mjs
+            # Только blob из текущего diff, без разрешения ссылок через Contents API.
+            jq -r '.[] | select(.status == "modified" or .status == "added") |
+              select(.filename == "server/routes/articles.js" or
+                     .filename == "server/validators/article.js" or
+                     .filename == "__tests__/app.test.js") |
+              select(.sha | test("^[0-9a-f]{40}$")) | [.filename, .sha] | @tsv' files.json |
+            while IFS=$'\t' read -r path blob; do
+              gh api "repos/$GITHUB_REPOSITORY/git/blobs/$blob" |
+                jq -c --arg path "$path" 'select(.encoding == "base64" and .size <= 24000) |
+                  {path: $path, content: (.content | gsub("\\s"; "") | @base64d)}'
+            done | jq -s '.' > targets.json
+            if ! jq -e 'length > 0' targets.json > /dev/null; then
+              echo "status=no_patch_target" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
-      - name: Analyze with OpenCode Go
+      - name: Request analysis or a proposed edit from OpenCode Go
         id: model
-        if: steps.check.outputs.allowed == 'true'
+        if: steps.context.outputs.ready == 'true'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          MODE: ${{ steps.check.outputs.mode }}
         run: |
           set -euo pipefail
           test -n "$OPENCODE_API_KEY"
           cd "$RUNNER_TEMP"
           node ai-review.mjs --interactive
+
+      - name: Check proposed patch without running it
+        id: preview
+        if: steps.check.outputs.mode == 'fix' && steps.context.outputs.ready == 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          node preview-patch.mjs
 
   publish-pr:
     needs: analyze
@@ -142,7 +177,7 @@ jobs:
           fi
           {
             echo "AI Analysis · $STATUS · $SHA · [Logs]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
-            if [[ "$STATUS" == analyzed ]]; then
+            if [[ "$STATUS" == analyzed || "$STATUS" == patch_preview || "$STATUS" == needs_info ]]; then
               echo
               printf '%s' "$COMMENT" | base64 --decode | sed 's/^/    /'
             fi
