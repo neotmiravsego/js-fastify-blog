@@ -1,0 +1,18 @@
+name: AI Stop Test
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ai-stop-test
+  cancel-in-progress: false
+
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wait 3 minutes for manual cancellation
+        run: sleep 180
